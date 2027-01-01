@@ -3,15 +3,12 @@ name: Build Among Us Mod APK
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "my_cool_menus.zip"
-      - ".github/workflows/build-apk.yml"
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  inspect-and-build:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -23,26 +20,29 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Extract uploaded project ZIP
+      - name: Extract project ZIP
         run: |
           set -euo pipefail
           test -f my_cool_menus.zip
           mkdir -p extracted
           unzip -oq my_cool_menus.zip -d extracted
-          echo "Extracted project files:"
-          find extracted -maxdepth 5 -type f -printf '%p\n' | sort | head -300
+          echo "----- Project file inventory -----"
+          find extracted -type f -printf '%p (%s bytes)\n' | sort
+          echo "----- Build files -----"
+          find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'pom.xml' \) -print
 
-      - name: Build Android project when Gradle files are present
+      - name: Build Android APK if Gradle project exists
         id: build
         shell: bash
         run: |
           set -euo pipefail
-          ROOT="$(find extracted -type f \( -name gradlew -o -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | head -1 || true)"
-          if [ -z "$ROOT" ]; then
-            echo "No Gradle Android project was found in the ZIP."
+          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [ -z "$SETTINGS" ]; then
+            echo "No Gradle settings file found; this ZIP is not a standard Gradle Android project."
             echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          ROOT="$(dirname "$SETTINGS")"
           cd "$ROOT"
           if [ -f gradlew ]; then
             chmod +x gradlew
@@ -52,7 +52,7 @@ jobs:
           fi
           echo "built=true" >> "$GITHUB_OUTPUT"
 
-      - name: Upload extracted source for inspection
+      - name: Upload extracted project for inspection
         uses: actions/upload-artifact@v4
         with:
           name: extracted-project-source
