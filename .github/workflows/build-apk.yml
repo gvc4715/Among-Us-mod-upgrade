@@ -1,4 +1,4 @@
-name: Build Among Us Mod APK
+name: Build upgraded Among Us mod
 
 on:
   workflow_dispatch:
@@ -8,63 +8,67 @@ permissions:
   contents: read
 
 jobs:
-  inspect-and-build:
+  build-agent:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Extract project ZIP
+      - name: Extract source project
         run: |
           set -euo pipefail
           test -f my_cool_menus.zip
           mkdir -p extracted
           unzip -oq my_cool_menus.zip -d extracted
-          echo "----- Project file inventory -----"
-          find extracted -type f -printf '%p (%s bytes)\n' | sort
-          echo "----- Build files -----"
-          find extracted -type f \( -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'pom.xml' \) -print
+          ROOT="$(find extracted -type f -name package.json -printf '%h\n' | head -n 1)"
+          test -n "$ROOT"
+          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
 
-      - name: Build Android APK if Gradle project exists
-        id: build
-        shell: bash
+      - name: Upgrade menu layout
         run: |
-          set -euo pipefail
-          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          if [ -z "$SETTINGS" ]; then
-            echo "No Gradle settings file found; this ZIP is not a standard Gradle Android project."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          ROOT="$(dirname "$SETTINGS")"
-          cd "$ROOT"
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew --no-daemon assembleDebug
-          else
-            gradle --no-daemon assembleDebug
-          fi
-          echo "built=true" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path(os.environ["PROJECT_ROOT"]) / "src/data/LayoutConfig.ts"
+          s = p.read_text()
+          replacements = {
+              "width: 350,": "width: 440,",
+              "height: 200,": "height: 560,",
+              "cornerRadius: 45": "cornerRadius: 28",
+              "size: 50,": "size: 64,",
+          }
+          for old, new in replacements.items():
+              if old not in s:
+                  raise SystemExit(f"Expected layout setting not found: {old}")
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+          print(p.read_text())
+          PY
 
-      - name: Upload extracted project for inspection
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ${{ env.PROJECT_ROOT }}/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: npm ci --no-audit --no-fund
+
+      - name: Compile upgraded mod script
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: npm run build:release
+
+      - name: Upload upgraded script
         uses: actions/upload-artifact@v4
         with:
-          name: extracted-project-source
-          path: extracted/
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload APK
-        if: steps.build.outputs.built == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: among-us-mod-debug-apk
-          path: extracted/**/build/outputs/apk/**/*.apk
+          name: upgraded-mod-script
+          path: ${{ env.PROJECT_ROOT }}/dist/agent.js
           if-no-files-found: error
           retention-days: 14
+
+      - name: Explain APK packaging requirement
+        run: |
+          echo "The source ZIP builds a Frida agent script, not an Android Gradle app."
+          echo "A complete installable APK requires the user's own compatible Among Us base APK."
